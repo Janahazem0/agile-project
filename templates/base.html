@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#8f1d32">
+<title>{% block title %}ECU | Practice Quiz Bank{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<header class="site-header"><div class="header-inner">
+<a class="brand" href="{{ url_for('index') }}"><img src="/static/images/ecu-logo.png" alt="Egyptian Chinese University" class="ecu-logo"><span class="brand-copy"><strong>Practice Quiz Bank</strong><small>STUDENT LEARNING PORTAL</small></span></a>
+<div class="header-right"><span class="campus-label">EGYPTIAN CHINESE UNIVERSITY</span>{% if session.get('user_id') %}<span class="user-chip"><i></i>{{ session.username }} <b>{{ session.role|title }}</b></span><a class="logout-link" href="{{ url_for('logout') }}">Sign out ↗</a>{% else %}<span class="header-tag">EDUCATION NEW ERA</span>{% endif %}</div>
+</div></header>
+<main class="container">{% for category, message in get_flashed_messages(with_categories=true) %}<div class="notice {{ category }}">{{ message }}</div>{% endfor %}{% block content %}{% endblock %}</main>
+<footer class="site-footer"><img src="/static/images/ecu-logo.png" alt="ECU"/><span>Practice Quiz Bank</span><i></i><span>Agile Software Engineering Project</span></footer>
+<script src="/static/js/script.js"></script></body></html>
