@@ -22,3 +22,47 @@
 .signup-layout .login-card{padding-top:38px;padding-bottom:38px}.signup-layout .card-topline{margin-bottom:25px}
 @media(max-width:850px){.login-layout{grid-template-columns:1fr;margin:22px auto 35px}.login-intro{padding:42px 34px;min-height:440px}.login-card{padding:42px 34px}.intro-brandline{margin-bottom:35px}.login-feature-row{gap:18px}}
 @media(max-width:520px){.login-layout{width:calc(100% - 24px);border-radius:18px}.login-intro{padding:32px 25px;min-height:420px}.login-card{padding:34px 25px}.login-feature-row{gap:12px}.login-feature-row span{font-size:10px}.intro-stamp{right:20px;bottom:18px}}
+
+/* Quiz answer choices: keep the radio control beside the answer text. */
+.stack label.choice {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 58px;
+  padding: 14px 16px;
+  margin: 8px 0;
+  text-align: left;
+  font-weight: 500;
+  line-height: 1.45;
+  transition: border-color .18s ease, background .18s ease;
+}
+.stack label.choice:hover {
+  border-color: #cda0a9;
+  background: #fdfafb;
+}
+.stack label.choice input[type="radio"] {
+  appearance: auto;
+  -webkit-appearance: radio;
+  flex: 0 0 18px;
+  width: 18px !important;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--wine);
+  cursor: pointer;
+}
+.stack label.choice b {
+  flex: 0 0 auto;
+  color: var(--wine);
+  font-size: 12px;
+  min-width: 22px;
+}
+.stack label.choice:has(input:checked) {
+  border-color: var(--wine);
+  background: #fbf3f5;
+  box-shadow: 0 0 0 2px #8f1d3210;
+}
+
