@@ -1,1 +1,21 @@
-{% extends "base.html" %}{% block title %}Published questions · Practice Quiz Bank{% endblock %}{% block content %}<section class="page-heading"><p class="eyebrow">INSTRUCTOR WORKSPACE</p><h1>Published questions<span>.</span></h1><p class="muted">Questions become available to students as soon as you approve them.</p></section>{% for q in questions %}<article class="panel item"><span class="pill">Published</span><small>{{ q.course }} · Week {{ q.week }}</small><h2>{{ q.question }}</h2></article>{% else %}<p class="empty">No questions have been published yet. Approve questions in the review queue to publish them automatically.</p>{% endfor %}{% endblock %}
+{% extends "base.html" %}{% block title %}Approved questions · Practice Quiz Bank{% endblock %}{% block content %}
+<section class="page-heading">
+  <p class="eyebrow">INSTRUCTOR WORKSPACE</p>
+  <h1>Approved questions<span>.</span></h1>
+  <p class="muted">Review approved questions, then publish them when you are ready. Students can use them only after publishing.</p>
+</section>
+{% for q in questions %}
+<article class="panel item">
+  <span class="pill">Approved · Awaiting publication</span>
+  <small>{{ q.course }} · Week {{ q.week }}</small>
+  <h2>{{ q.question }}</h2>
+  <div class="actions">
+    <form method="post" action="{{ url_for('publish', qid=q.id) }}">
+      <button class="button primary" type="submit">Publish question</button>
+    </form>
+  </div>
+</article>
+{% else %}
+<p class="empty">No approved questions are waiting to be published. Approve questions from the Review page first.</p>
+{% endfor %}
+{% endblock %}
