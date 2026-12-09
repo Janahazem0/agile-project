@@ -1,106 +1,88 @@
-# Practice Question Bank
+# Practice Quiz Bank
 
-A Flask + SQLite web application for managing and practising multiple-choice questions.
+A Flask-based question bank and timed quiz application for students, teaching assistants (TAs), and instructors.
 
-## Features
+## MVP workflows
 
-1. **Question management:** TAs create MCQs with four options, one correct answer, an explanation, and course/week metadata. New questions are saved as drafts and can be submitted for review.
-2. **Review and publishing:** Instructors review pending questions, approve or reject them, and publish approved questions.
-3. **Quiz generation and taking:** Students select a course and week. The application selects 10 random published questions, records answers, and enforces a 15-minute timer on the server.
-4. **Results and history:** The application calculates a percentage score, displays answers and explanations, and lists completed quiz attempts.
-5. **Role and account management:** Public sign-up lets users choose Student, TA, or Instructor. No admin account is needed for normal project use.
+1. **Question authoring:** TAs create multiple-choice questions with four options, a correct answer, explanation, course, and week. New questions begin as drafts and can be submitted for review.
+2. **Review and publishing:** Instructors review pending questions and approve or reject them. Approval is deliberately separate from publishing: only an instructor's explicit Publish action makes an approved question available to students.
+3. **Timed practice:** Students choose a course and week. A quiz is generated only when at least 10 published questions exist for that course/week. Each attempt contains 10 questions and is timed for 15 minutes; the server enforces the deadline.
+4. **Results and history:** The app calculates a score, shows answer review and explanations, and stores each student's attempt history. Attempts and answers are associated with the owning student and attempt, so students cannot open another student's quiz or result.
+5. **Accounts and roles:** Student, TA, Instructor, and Admin roles are supported. TA and Instructor sign-up requires the corresponding invitation code. Admins can manage non-admin roles.
 
 ## Technology
 
 - Python 3.11+
 - Flask
-- SQLite
+- SQLite for local development and isolated automated tests
+- PostgreSQL (via `DATABASE_URL`) for persistent deployment data
+- pytest, pytest-bdd, pytest-cov, and Ruff
 - HTML templates, CSS, and JavaScript
-- pytest
 
-## Run locally with SQLite
+## Run locally
 
-1. Create and activate a virtual environment.
-2. Install dependencies:
+1. Install Python 3.11 or newer.
+2. Create and activate a virtual environment.
+3. Install dependencies:
 
    ```bash
    python -m pip install -r requirements.txt
    ```
 
-3. Start the application:
+4. Configure environment variables as needed. For local SQLite development, no database URL is required. For PostgreSQL, set `DATABASE_URL`. Set a strong `SECRET_KEY` for non-test use.
+5. Start the app:
 
    ```bash
    python app.py
    ```
 
-4. Open `http://127.0.0.1:5000`.
+6. Open `http://127.0.0.1:5000`.
 
-The local SQLite database is created as `quiz_bank.db`.
+## Deployment
 
-## Deploy on Vercel
+The Flask application is deployed on Vercel. Configure the following in the Vercel project environment settings:
 
-Vercel supports Flask directly and detects the top-level `app` object in `app.py`.
+- `DATABASE_URL`: persistent PostgreSQL connection string (for example, the connected Neon database).
+- `SECRET_KEY`: a strong random secret used to sign sessions.
+- `TA_INVITE_CODE` and `INSTRUCTOR_INVITE_CODE`: private invitation codes for staff registration.
 
-1. Push this repository to GitHub and connect it to Vercel as a Python/Flask project.
-2. Set a `SECRET_KEY` environment variable in Vercel (recommended), then redeploy.
-3. The app creates its SQLite database under `/tmp` on Vercel so the serverless function can write to it.
+Use the production environment settings and redeploy after changing them. Do not commit secrets or `.env` files. Confirm the deployment's configured database and environment variables in Vercel before relying on production persistence.
 
-**Important limitation:** Vercel's `/tmp` storage is temporary and may be cleared or isolated between serverless instances. This SQLite-only deployment is suitable for a short demo, but accounts, questions, and quiz results are not guaranteed to persist. For permanent shared data, a persistent database is required.
+## Quality checks
 
-## Run tests
+Install dependencies, then run:
 
 ```bash
-python -m pytest -q
+python -m ruff check app.py database.py quiz_logic.py tests
+python -m pytest -q --cov=app --cov=database --cov=quiz_logic --cov-report=term-missing
 ```
 
-The test suite continues to use isolated SQLite databases so it can run in GitHub Actions without production credentials.
+The Gherkin feature file at `features/quiz_workflow.feature` is executed through pytest-bdd as part of the test suite. GitHub Actions runs lint and tests on pushes to `main` and the submission-readiness branch, and on pull requests to `main`.
 
-## Project structure
+**Coverage target:** the course requirement is at least 80% coverage. The CI report measures coverage for the Flask app, database layer, and quiz logic. Check the actual report from the latest successful run; do not claim the target is met unless the measured percentage is at least 80%.
 
-- `app.py` — Flask routes, authentication, role checks, and application workflows.
-- `database.py` — SQLite connection and schema initialization.
-- `quiz_logic.py` — random question selection and score calculation.
-- `templates/` — HTML pages.
-- `static/` — CSS, JavaScript, and image assets.
-- `tests/` — automated tests.
-- `features/` — Gherkin behaviour scenarios.
-- `.github/workflows/ci.yml` — automated quality checks.
+## Project rules and key acceptance criteria
 
-## Project rules
-
-- Public self-registration always creates Student accounts.
-- TA and Instructor accounts are provisioned by the project owner.
-- Admins sign in through the normal login page and use **Manage users** to assign Student, TA, or Instructor roles.
 - Only TAs create and submit questions.
-- Only instructors review and publish questions.
-- Students can take quizzes only from published questions.
+- Only Instructors review and publish questions.
+- An approved question is not student-visible until explicitly published.
 - A quiz requires at least 10 published questions for the selected course and week.
-- Each generated quiz contains 10 unique randomly selected questions.
-- Quiz attempts are timed for 15 minutes; the server enforces the deadline.
-# practice_quizbank
+- Each quiz contains 10 unique questions.
+- Quiz attempts last 15 minutes, with the deadline enforced server-side.
+- Each attempt belongs to one student; another student cannot access its quiz or result.
+- A completed attempt cannot be submitted a second time.
 
+## Repository structure
 
-## Vercel deployment
+- `app.py` — Flask routes, authentication, authorization, and workflows.
+- `database.py` — SQLite/PostgreSQL connection and schema initialization.
+- `quiz_logic.py` — question selection and score calculation.
+- `templates/` and `static/` — user interface.
+- `tests/` — pytest unit/integration tests and executable pytest-bdd scenarios.
+- `features/` — Gherkin behavior specifications.
+- `docs/` — Definition of Done, retrospective, user feedback, AI use, and demo checklist.
+- `.github/workflows/ci.yml` — CI quality checks.
 
-This repository keeps the Flask application as the main app. Vercel detects the
-top-level `app.py` and deploys Flask automatically; no custom build command or
-output directory is required.
+## Course evidence still maintained by the team
 
-1. Import this GitHub repository in Vercel.
-2. Leave the Framework Preset / Build Command / Output Directory at their
-   automatic defaults.
-3. Add `SECRET_KEY` in Vercel Project Settings → Environment Variables, then
-   redeploy.
-4. The Flask app remains the main site. The additional standalone HTML version
-   from the second ZIP is preserved separately at `/standalone/`.
-
-Static assets are copied to `public/static/` for Vercel's CDN, and the Flask
-templates reference those same `/static/...` paths.
-
-**Database note:** this project currently uses SQLite under `/tmp` on Vercel.
-That storage is temporary and may be cleared or isolated between serverless
-instances. It is suitable for a short demonstration only; use a persistent
-hosted database before relying on shared accounts, questions, or quiz history.
-
-Do not upload `.env` or real credentials. Configure `SECRET_KEY` only in
-Vercel's Environment Variables.
+The team must keep the Jira board current (15 or more stories with Given-When-Then acceptance criteria, Sprint goals, and a burndown or velocity chart), record actual Sprint 4 retrospective actions and feedback from at least three real users, and ensure each member has attributable commits and can explain their own work. Templates are provided in `docs/`; they must be completed with truthful team evidence.
