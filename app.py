@@ -10,8 +10,6 @@ import time
 import hmac
 from dotenv import load_dotenv
 load_dotenv()
-print("TA CODE LOADED:", repr(os.environ.get("TA_INVITE_CODE")))
-print("INSTRUCTOR CODE LOADED:", repr(os.environ.get("INSTRUCTOR_INVITE_CODE")))
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me-before-deployment")
@@ -290,10 +288,15 @@ def new_question():
 @app.route("/my-questions")
 @roles_required("ta")
 def my_questions():
-    questions = get_db().execute(
-        "SELECT * FROM questions WHERE author_id=? ORDER BY id DESC", (session["user_id"],)
-    ).fetchall()
-    return render_template("my_questions.html", questions=questions)
+    db = get_db()
+    try:
+        questions = db.execute(
+            "SELECT * FROM questions WHERE author_id=? ORDER BY id DESC",
+            (session["user_id"],)
+        ).fetchall()
+        return render_template("my_questions.html", questions=questions)
+    finally:
+        db.close()
 
 @app.route("/questions/<int:qid>/delete-draft", methods=["POST"])
 @roles_required("ta")
@@ -380,13 +383,41 @@ def start_quiz():
             flash("Enter a course and a valid week.", "error")
             return render_template("start_quiz.html")
         db = get_db()
-        published = db.execute(
-            "SELECT * FROM questions WHERE course=? AND week=? AND status='published'",
-            (course, week)).fetchall()
-        selected = choose_questions(published, 10)
-        if len(selected) != 10:
-            flash(f"There are only {len(selected)} published questions. You need at least 10.", "error")
-            return render_template("start_quiz.html")
+        try:
+            # Match course names despite accidental spaces or letter-case differences.
+            published = db.execute(
+                """SELECT * FROM questions
+                   WHERE LOWER(TRIM(course))=LOWER(?) AND week=? AND status='published'""",
+                (course, week)).fetchall()
+            selected = choose_questions(published, 10)
+            if len(selected) != 10:
+                flash(
+                    f"There are only {len(selected)} published questions for {course}, Week {week}. "
+                    "You need at least 10.",
+                    "error",
+                )
+                return render_template("start_quiz.html")
+            cursor = db.execute(
+                """INSERT INTO quiz_attempts(student_id, course, week, started_at)
+                   VALUES (?, ?, ?, ?) RETURNING id""",
+                (session["user_id"], course, week, int(time.time())))
+            created = cursor.fetchone()
+            if not created or created["id"] is None:
+                raise RuntimeError("Quiz attempt was not created.")
+            attempt_id = created["id"]
+            db.executemany(
+                "INSERT INTO quiz_attempt_questions(attempt_id, question_id) VALUES (?, ?)",
+                [(attempt_id, q["id"]) for q in selected])
+            db.commit()
+            return redirect(url_for("take_quiz", attempt_id=attempt_id))
+        except Exception:
+            db.rollback()
+            app.logger.exception("Quiz generation failed for student_id=%s", session.get("user_id"))
+            flash("The quiz could not be generated right now. Please try again.", "error")
+            return render_template("start_quiz.html"), 500
+        finally:
+            db.close()
+    return render_template("start_quiz.html")
         cursor = db.execute(
             "INSERT INTO quiz_attempts(student_id, course, week, started_at) VALUES (?, ?, ?, ?) RETURNING id",
             (session["user_id"], course, week, int(time.time())))
@@ -449,10 +480,14 @@ def result(attempt_id):
 @app.route("/history")
 @roles_required("student")
 def history():
-    attempts = get_db().execute(
-        "SELECT * FROM quiz_attempts WHERE student_id=? AND completed=1 ORDER BY id DESC",
-        (session["user_id"],)).fetchall()
-    return render_template("history.html", attempts=attempts)
+    db = get_db()
+    try:
+        attempts = db.execute(
+            "SELECT * FROM quiz_attempts WHERE student_id=? AND completed=1 ORDER BY id DESC",
+            (session["user_id"],)).fetchall()
+        return render_template("history.html", attempts=attempts)
+    finally:
+        db.close()
 
 @app.errorhandler(403)
 def forbidden(_error):
@@ -461,6 +496,15 @@ def forbidden(_error):
 @app.errorhandler(404)
 def not_found(_error):
     return render_template("error.html", message="The requested page or quiz was not found."), 404
+
+@app.errorhandler(500)
+def internal_error(error):
+    app.logger.error("Unhandled application error: %s", error)
+    return render_template(
+        "error.html",
+        message="Something went wrong while processing your request. Please try again."
+    ), 500
+
 
 if __name__ == "__main__":
     app.run(debug=False)
