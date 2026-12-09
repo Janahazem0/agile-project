@@ -418,16 +418,6 @@ def start_quiz():
         finally:
             db.close()
     return render_template("start_quiz.html")
-        cursor = db.execute(
-            "INSERT INTO quiz_attempts(student_id, course, week, started_at) VALUES (?, ?, ?, ?) RETURNING id",
-            (session["user_id"], course, week, int(time.time())))
-        attempt_id = cursor.fetchone()["id"]
-        db.executemany(
-            "INSERT INTO quiz_attempt_questions(attempt_id, question_id) VALUES (?, ?)",
-            [(attempt_id, q["id"]) for q in selected])
-        db.commit()
-        return redirect(url_for("take_quiz", attempt_id=attempt_id))
-    return render_template("start_quiz.html")
 
 @app.route("/quiz/<int:attempt_id>", methods=["GET", "POST"])
 @roles_required("student")
