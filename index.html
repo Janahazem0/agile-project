@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#8f1d32">
+<title>ECU | Practice Quiz Bank</title>
+<link rel="icon" href="static/images/ecu-logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="static/css/style.css">
+</head>
+<body>
+<header class="site-header"><div class="header-inner">
+<a class="brand" href="#/"><img src="static/images/ecu-logo.png" alt="Egyptian Chinese University" class="ecu-logo"><span class="brand-copy"><strong>Practice Quiz Bank</strong><small>STUDENT LEARNING PORTAL</small></span></a>
+<div class="header-right" id="header-right"></div>
+</div></header>
+<main class="container" id="app"><noscript>This application needs JavaScript enabled to run.</noscript></main>
+<footer class="site-footer"><img src="static/images/ecu-logo.png" alt="ECU"/><span>Practice Quiz Bank</span><i></i><span>Agile Software Engineering Project</span></footer>
+
+<script>
+/*
+ * Static (browser-only) version of the Flask + SQLite application, so the project
+ * can be hosted on GitHub Pages. It uses the same CSS, images and page markup as
+ * the templates in /templates, and the same rules as app.py / quiz_logic.py.
+ * The "database" is kept in this browser's localStorage.
+ */
+(() => {
+"use strict";
+
+/* ------------------------------------------------------------------ storage */
+const DB_KEY = "pqb_database_v1";
+const SESSION_KEY = "pqb_session_v1";
+const memoryStore = {};
+const storage = {
+  get(key) { try { return window.localStorage.getItem(key); } catch (e) { return memoryStore[key] ?? null; } },
+  set(key, value) { try { window.localStorage.setItem(key, value); } catch (e) { memoryStore[key] = value; } },
+  remove(key) { try { window.localStorage.removeItem(key); } catch (e) { delete memoryStore[key]; } }
+};
+
+function emptyDb() {
+  return { users: [], questions: [], attempts: [], next: { user: 1, question: 1, attempt: 1 } };
+}
+function loadDb() {
+  try {
+    const raw = storage.get(DB_KEY);
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (data && Array.isArray(data.users) && Array.isArray(data.questions) && Array.isArray(data.attempts) && data.next) return data;
+    }
+  } catch (e) { /* fall through to an empty database */ }
+  return emptyDb();
+}
+let db = loadDb();
+const saveDb = () => storage.set(DB_KEY, JSON.stringify(db));
+const fresh = () => { db = loadDb(); };   // pick up changes made in other tabs
+
+/* ------------------------------------------------------------------ helpers */
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const titleCase = (text) => String(text || "").toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+const QUIZ_SIZE = 10;
+const QUIZ_SECONDS = 15 * 60;
+
+class HttpError extends Error { constructor(status) { super(String(status)); this.status = status; } }
+const redirectTo = (path) => ({ redirect: path });
+
+/* quiz_logic.py */
+function chooseQuestions(questions, count = QUIZ_SIZE) {
+  const published = questions.filter((q) => q.status === "published");
+  for (let i = published.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [published[i], published[j]] = [published[j], published[i]];
+  }
+  return published.slice(0, Math.min(count, published.length));
+}
+function calculateScore(correctAnswers, totalQuestions) {
+  if (totalQuestions <= 0) return 0;
+  return Math.floor((correctAnswers / totalQuestions) * 100 + 0.5);
+}
+
+/* password hashing (salted SHA-256 through the Web Crypto API) */
+function randomHex(bytes) {
+  const arr = new Uint8Array(bytes);
+  if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(arr);
+  else for (let i = 0; i < bytes; i++) arr[i] = Math.floor(Math.random() * 256);
+  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256(text) {
+  if (window.crypto && window.crypto.subtle) {
+    const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  let h1 = 0xdeadbeef ^ text.length, h2 = 0x41c6ce57 ^ text.length;   // fallback for very old browsers
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+}
+async function hashPassword(password) {
+  const salt = randomHex(16);
+  return `sha256$${salt}$${await sha256(salt + ":" + password)}`;
+}
+async function verifyPassword(stored, password) {
+  const [algorithm, salt, digest] = String(stored).split("$");
+  if (algorithm !== "sha256") return false;
+  return (await sha256(salt + ":" + password)) === digest;
+}
+
+/* ------------------------------------------------------------------ session */
+function currentUser() {
+  try {
+    const session = JSON.parse(storage.get(SESSION_KEY) || "null");
+    if (!session) return null;
+    return db.users.find((u) => u.id === session.user_id) || null;
+  } catch (e) { return null; }
+}
+const setSession = (userId) => storage.set(SESSION_KEY, JSON.stringify({ user_id: userId }));
+const clearSession = () => storage.remove(SESSION_KEY);
+
+function requireRole(...roles) {
+  const user = currentUser();
+  if (!user) throw redirectTo("/login");
+  if (!roles.includes(user.role)) throw new HttpError(403);
+  return user;
+}
+function requireLogin() {
+  const user = currentUser();
+  if (!user) throw redirectTo("/login");
+  return user;
+}
+
+/* ------------------------------------------------------------------ flash messages */
+let flashQueue = [];
+const flash = (message, category = "info") => flashQueue.push({ message, category });
+
+/* ------------------------------------------------------------------ rendering */
+const appEl = document.getElementById("app");
+const headerRight = document.getElementById("header-right");
+let timerHandle = null;
+
+function renderHeader() {
+  const user = currentUser();
+  headerRight.innerHTML = '<span class="campus-label">EGYPTIAN CHINESE UNIVERSITY</span>' + (user
+    ? `<span class="user-chip"><i></i>${esc(user.username)} <b>${esc(titleCase(user.role))}</b></span><a class="logout-link" href="#/logout">Sign out ↗</a>`
+    : '<span class="header-tag">EDUCATION NEW ERA</span>');
+}
+
+function show(page) {
+  if (timerHandle) { window.clearInterval(timerHandle); timerHandle = null; }
+  const flashes = flashQueue.map((f) => `<div class="notice ${esc(f.category)}">${esc(f.message)}</div>`).join("");
+  flashQueue = [];
+  document.title = page.title || "ECU | Practice Quiz Bank";
+  renderHeader();
+  appEl.innerHTML = flashes + page.html;
+  window.scrollTo(0, 0);
+  if (page.after) page.after();
+}
+
+function errorPage(status) {
+  const messages = {
+    403: "You do not have permission to access this page.",
+    404: "The requested page or quiz was not found.",
+    400: "The request could not be understood."
+  };
+  return { html: `<section class="panel"><h1>Something went wrong</h1><p>${esc(messages[status] || messages[404])}</p><a class="button" href="#/">Back to home</a></section>` };
+}
+
+/* ------------------------------------------------------------------ pages (same markup as /templates) */
+function loginPage() {
+  return { title: "Welcome · ECU Practice Quiz Bank", html: `
+<section class="login-layout">
+ <div class="login-intro">
+  <div class="intro-brandline"><span>ECU</span><i></i><small>LEARNING • PRACTICE • ACHIEVEMENT</small></div>
+  <p class="intro-overline">YOUR KNOWLEDGE, YOUR NEXT LEVEL</p>
+  <h1>Learn it.<br><em>Practice it.</em><br>Own it.</h1>
+  <p class="intro-copy">Your university practice space to prepare smarter, understand every answer, and see how far you have progressed.</p>
+  <div class="login-feature-row"><div><b>01</b><span>Practice by<br>course &amp; week</span></div><div><b>02</b><span>Learn with<br>explanations</span></div><div><b>03</b><span>Track your<br>progress</span></div></div>
+  <div class="intro-stamp">EDUCATION<br><strong>NEW ERA</strong></div>
+ </div>
+ <section class="login-card">
+  <div class="card-topline"><span class="card-symbol">ECU</span><span>SECURE STUDENT PORTAL</span></div>
+  <h2>Welcome back<span>.</span></h2><p class="muted">Sign in with your username and password.</p>
+  <form class="login-form" data-form="login">
+   <label>Username<input name="username" autocomplete="username" placeholder="Enter your username" required maxlength="24"></label>
+   <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
+   <button type="submit" class="login-submit">Enter your workspace <span>→</span></button>
+  </form>
+  <div class="auth-switch"><span>New to Practice Quiz Bank?</span><a href="#/signup">Create an account <b>→</b></a></div>
+  <p class="login-foot">EGYPTIAN CHINESE UNIVERSITY · ECU</p>
+ </section>
+</section>` };
+}
+
+function signupPage(username = "", selectedRole = "") {
+  const sel = (role) => ((selectedRole || "student") === role ? "selected" : "");
+  return { title: "Create Account · ECU Practice Quiz Bank", html: `
+<section class="login-layout signup-layout">
+ <div class="login-intro">
+  <div class="intro-brandline"><span>ECU</span><i></i><small>LEARNING • PRACTICE • ACHIEVEMENT</small></div>
+  <p class="intro-overline">START YOUR LEARNING JOURNEY</p>
+  <h1>One account.<br><em>More progress.</em></h1>
+  <p class="intro-copy">Create your student account and start practising.</p>
+  <div class="login-feature-row"><div><b>01</b><span>Enter your<br>details</span></div><div><b>02</b><span>Create your<br>login details</span></div><div><b>03</b><span>Start using<br>the platform</span></div></div>
+  <div class="intro-stamp">EDUCATION<br><strong>NEW ERA</strong></div>
+ </div>
+ <section class="login-card">
+  <div class="card-topline"><span class="card-symbol">ECU</span><span>NEW ACCOUNT</span></div>
+  <h2>Create account<span>.</span></h2><p class="muted">Fill in the details below to register.</p>
+  <form class="login-form" data-form="signup">
+   <label>Username<input name="username" value="${esc(username)}" autocomplete="username" placeholder="3–24 letters, numbers or _" required minlength="3" maxlength="24"></label>
+   <label>Password<input name="password" type="password" autocomplete="new-password" placeholder="At least 6 characters" required minlength="6"></label>
+   <label>Confirm password<input name="confirm_password" type="password" autocomplete="new-password" placeholder="Enter your password again" required minlength="6"></label>
+   <label>Account type
+    <select name="role" required>
+     <option value="student" ${sel("student")}>Student</option>
+     <option value="ta" ${sel("ta")}>TA</option>
+     <option value="instructor" ${sel("instructor")}>Instructor</option>
+    </select>
+   </label>
+   <button type="submit" class="login-submit">Create my account <span>→</span></button>
+  </form>
+  <p class="signup-prompt">Already registered? <a href="#/login">Sign in</a></p>
+  <p class="login-foot">EGYPTIAN CHINESE UNIVERSITY · ECU</p>
+ </section>
+</section>` };
+}
+
+function dashboardPage() {
+  const user = requireLogin();
+  const tile = (href, icon, index, heading, text, link) =>
+    `<a class="tile" href="${href}"><span class="tile-top"><span class="tile-icon">${icon}</span><span class="tile-index">${index}</span></span><h2>${heading}</h2><p>${text}</p><span class="tile-link">${link} <b>↗</b></span></a>`;
+  let tiles;
+  if (user.role === "admin") {
+    tiles = tile("#/admin/users", "♙", "01 / ADMIN", "Manage users", "View registered accounts and assign Student, TA or Instructor roles.", "Open user management");
+  } else if (user.role === "ta") {
+    tiles = tile("#/questions/new", "＋", "01 / CREATE", "Create a question", "Build a new MCQ, add answer choices and an explanation, then save it as a draft.", "Create MCQ")
+      + tile("#/my-questions", "▤", "02 / MANAGE", "My questions", "Review your question bank and send completed drafts for instructor review.", "Manage questions");
+  } else if (user.role === "instructor") {
+    tiles = tile("#/review", "⌕", "01 / REVIEW", "Review questions", "Check submitted questions and decide which ones are ready to be approved.", "Open review queue")
+      + tile("#/approved", "✓", "02 / PUBLISH", "Publish questions", "Manage approved questions and make them available for student quizzes.", "View approved questions");
+  } else {
+    tiles = tile("#/quiz", "▷", "01 / PRACTICE", "Start a quiz", "Choose your course and week, then challenge yourself with 10 random questions.", "Start practicing")
+      + tile("#/history", "◷", "02 / PROGRESS", "Quiz history", "Explore previous attempts, check your scores and revisit explanations.", "View your history");
+  }
+  return { title: "Dashboard · ECU Practice Quiz Bank", html: `
+<section class="dashboard-page">
+ <div class="dashboard-heading"><div><span class="page-kicker">ECU / LEARNING SPACE</span><h1>Good to have you here<span>.</span></h1><p class="muted">Welcome back, ${esc(user.username)}. Ready to make progress today?</p></div><div class="dashboard-role"><span class="role-avatar">${esc(user.role[0].toUpperCase())}</span><span><small>YOUR ROLE</small><b>${esc(titleCase(user.role))}</b></span></div></div>
+ <div class="dashboard-banner"><div class="banner-copy"><span class="banner-label">PRACTICE QUIZ BANK</span><h2>Small steps.<br>Stronger knowledge.</h2><p>Make every question count. Learn at your pace and keep moving forward.</p></div><div class="banner-art"><div class="art-ring ring-one"></div><div class="art-ring ring-two"></div><div class="art-paper"><b>Q.</b><span></span><span></span><span></span><strong>✓</strong></div><div class="art-caption">ECU · LEARN MORE</div></div></div>
+ <div class="section-heading"><div><span class="page-kicker">YOUR WORKSPACE</span><h2>What would you like to do?</h2></div><span class="section-note">SELECT AN ACTION TO CONTINUE</span></div>
+ <div class="grid dashboard-grid">${tiles}</div>
+ <div class="dashboard-note"><span>✦</span><p><b>Your next achievement starts here.</b> Stay curious, keep practicing, and celebrate every improvement.</p></div>
+</section>` };
+}
+
+function manageUsersPage() {
+  requireRole("admin");
+  const users = [...db.users].sort((a, b) => a.username.toLowerCase().localeCompare(b.username.toLowerCase()));
+  const rows = users.map((user) => `
+  <form class="user-management-row" data-form="manage-users">
+   <input type="hidden" name="user_id" value="${user.id}">
+   <div class="user-management-info"><strong>${esc(user.username)}</strong><span>Current role: ${esc(titleCase(user.role))}</span></div>
+   ${user.role === "admin" ? '<span class="user-role-label">Admin account (protected)</span>' : `
+    <label class="user-role-control">Role
+     <select name="role" aria-label="Role for ${esc(user.username)}">
+      <option value="student" ${user.role === "student" ? "selected" : ""}>Student</option>
+      <option value="ta" ${user.role === "ta" ? "selected" : ""}>TA</option>
+      <option value="instructor" ${user.role === "instructor" ? "selected" : ""}>Instructor</option>
+     </select>
+    </label>
+    <button type="submit" class="login-submit user-save-button">Save role</button>`}
+  </form>`).join("") || '<p class="muted">No user accounts found.</p>';
+  return { title: "Manage Users · ECU Practice Quiz Bank", html: `
+<section class="dashboard-page">
+ <div class="dashboard-heading">
+  <div><span class="page-kicker">ECU / ADMINISTRATION</span><h1>Manage users<span>.</span></h1><p class="muted">Assign the correct access level to each account.</p></div>
+  <div class="dashboard-role"><span class="role-avatar">A</span><span><small>YOUR ROLE</small><b>Admin</b></span></div>
+ </div>
+ <div class="section-heading"><div><span class="page-kicker">USER ACCOUNTS</span><h2>Registered users</h2></div><span class="section-note">${users.length} ACCOUNT(S)</span></div>
+ <div class="user-management-list">${rows}</div>
+ <p class="muted">Admin accounts are protected. New public registrations always receive the Student role.</p>
+ <a class="tile-link" href="#/dashboard">← Back to dashboard</a>
+</section>` };
+}
+
+function questionFormPage(values = {}) {
+  const v = (key) => esc(values[key] ?? "");
+  const options = ["a", "b", "c", "d"].map((key) =>
+    `<label>Option ${key.toUpperCase()}<input name="${key}" value="${v(key)}" required></label>`).join("");
+  const correct = ["a", "b", "c", "d"].map((key) =>
+    `<option value="${key}" ${values.correct === key ? "selected" : ""}>${key.toUpperCase()}</option>`).join("");
+  return { html: `
+<h1>Create a Multiple-Choice Question</h1>
+<form class="panel" data-form="new-question">
+  <label>Course<input name="course" value="${v("course")}" required></label>
+  <label>Week<input name="week" type="number" min="1" value="${v("week")}" required></label>
+  <label>Question<textarea name="question" required>${v("question")}</textarea></label>
+  ${options}
+  <label>Correct answer<select name="correct">${correct}</select></label>
+  <label>Explanation<textarea name="explanation" required>${v("explanation")}</textarea></label>
+  <button type="submit">Save as Draft</button>
+</form>` };
+}
+
+function myQuestionsPage() {
+  const user = requireRole("ta");
+  const questions = db.questions.filter((q) => q.author_id === user.id).sort((a, b) => b.id - a.id);
+  const items = questions.map((q) => `<section class="panel">
+  <h3>${esc(q.question)}</h3><p class="muted">${esc(q.course)} · Week ${q.week} · Status: <b>${esc(titleCase(q.status))}</b></p>
+  ${q.status === "draft" ? `<form data-form="submit-question" data-id="${q.id}"><button>Submit for Review</button></form>` : ""}
+</section>`).join("") || "<p>No questions created yet.</p>";
+  return { html: `<h1>My Questions</h1><a class="button" href="#/questions/new">Create Question</a>\n${items}` };
+}
+
+function reviewPage() {
+  requireRole("instructor");
+  const questions = db.questions.filter((q) => q.status === "pending").sort((a, b) => a.id - b.id);
+  const items = questions.map((q) => {
+    const author = db.users.find((u) => u.id === q.author_id);
+    return `<section class="panel">
+  <h3>${esc(q.question)}</h3><p class="muted">${esc(q.course)} · Week ${q.week} · Author: ${esc(author ? author.username : "")}</p>
+  <ol type="A"><li>${esc(q.a)}</li><li>${esc(q.b)}</li><li>${esc(q.c)}</li><li>${esc(q.d)}</li></ol>
+  <p><b>Correct:</b> ${esc(q.correct.toUpperCase())} · <b>Explanation:</b> ${esc(q.explanation)}</p>
+  <form data-form="decision" data-id="${q.id}"><button name="status" value="approved">Approve</button><button class="danger" name="status" value="rejected">Reject</button></form>
+</section>`;
+  }).join("") || "<p>There are no questions waiting for review.</p>";
+  return { html: `<h1>Questions Pending Review</h1>\n${items}` };
+}
+
+function approvedPage() {
+  requireRole("instructor");
+  const questions = db.questions.filter((q) => q.status === "approved").sort((a, b) => b.id - a.id);
+  const items = questions.map((q) => `<section class="panel"><h3>${esc(q.question)}</h3><p class="muted">${esc(q.course)} · Week ${q.week}</p>
+<form data-form="publish" data-id="${q.id}"><button>Publish Question</button></form></section>`).join("")
+    || "<p>No approved questions are waiting to be published.</p>";
+  return { html: `<h1>Approved Questions</h1>\n${items}` };
+}
+
+function startQuizPage() {
+  requireRole("student");
+  return { html: `
+<section class="panel narrow"><h1>Start Practice Quiz</h1><p class="muted">Choose a course and week. You need 10 published questions.</p>
+<form data-form="start-quiz"><label>Course<input name="course" required></label><label>Week<input name="week" type="number" min="1" required></label><button>Generate Quiz</button></form></section>` };
+}
+
+function takeQuizPage(attemptId) {
+  const user = requireRole("student");
+  const attempt = db.attempts.find((a) => a.id === attemptId && a.student_id === user.id && !a.completed);
+  if (!attempt) throw new HttpError(404);
+  const questions = attempt.question_ids.map((id) => db.questions.find((q) => q.id === id)).filter(Boolean);
+  const remaining = (attempt.started_at || nowSeconds()) + QUIZ_SECONDS - nowSeconds();
+  const panels = questions.map((q, i) => `
+    <section class="panel">
+        <h3>${i + 1}. ${esc(q.question)}</h3>
+        ${["a", "b", "c", "d"].map((key) => `
+        <label class="choice">
+            <input type="radio" name="${q.id}" value="${key}" required>
+            ${key.toUpperCase()}. ${esc(q[key])}
+        </label>`).join("")}
+    </section>`).join("");
+  return {
+    html: `
+<div class="quiz-heading">
+    <div>
+        <h1>Practice Quiz</h1>
+        <p class="muted">Answer all 10 questions before the timer runs out.</p>
+    </div>
+    <div class="quiz-timer" id="quiz-timer" role="timer" aria-live="off">
+        <span>TIME REMAINING</span>
+        <strong id="timer-value">15:00</strong>
+    </div>
+</div>
+<form id="quiz-form" data-form="quiz" data-id="${attempt.id}" data-remaining="${remaining}">
+    <input type="hidden" name="time_expired" id="time-expired" value="0">
+    ${panels}
+    <button type="submit">Submit Quiz</button>
+</form>`,
+    after: () => startTimer(attempt.id, remaining)
+  };
+}
+
+function startTimer(attemptId, remainingAtLoad) {
+  const form = document.getElementById("quiz-form");
+  const timerValue = document.getElementById("timer-value");
+  const timerBox = document.getElementById("quiz-timer");
+  const deadline = Date.now() + Math.max(0, remainingAtLoad) * 1000;
+  const display = (seconds) => {
+    timerValue.textContent = String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+    if (seconds <= 60) timerBox.classList.add("warning", "urgent");
+  };
+  const tick = () => {
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    display(seconds);
+    if (seconds <= 0) {
+      window.clearInterval(timerHandle); timerHandle = null;
+      if (form.dataset.submitting !== "true") {
+        form.dataset.submitting = "true";
+        document.getElementById("time-expired").value = "1";
+        submitQuiz(form, true);
+      }
+    }
+  };
+  tick();
+  if (form.dataset.submitting !== "true") timerHandle = window.setInterval(tick, 1000);
+}
+
+function resultPage(attemptId) {
+  const user = requireRole("student");
+  const attempt = db.attempts.find((a) => a.id === attemptId && a.student_id === user.id && a.completed);
+  if (!attempt) throw new HttpError(404);
+  const items = attempt.question_ids.map((id, i) => {
+    const q = db.questions.find((x) => x.id === id);
+    if (!q) return "";
+    const answer = (attempt.answers && attempt.answers[id]) || "";
+    return `<section class="panel"><h3>${i + 1}. ${esc(q.question)}</h3>
+<p>Your answer: ${esc(answer.toUpperCase())} · Correct answer: ${esc(q.correct.toUpperCase())}</p><p><b>Explanation:</b> ${esc(q.explanation)}</p></section>`;
+  }).join("");
+  return { html: `
+<section class="panel result"><h1>Your Result</h1><div class="score">${attempt.score}%</div><p>${esc(attempt.course)} · Week ${attempt.week}</p></section>
+<h2>Answer Review</h2>
+${items}
+<a class="button" href="#/history">View Quiz History</a>` };
+}
+
+function historyPage() {
+  const user = requireRole("student");
+  const attempts = db.attempts.filter((a) => a.student_id === user.id && a.completed).sort((a, b) => b.id - a.id);
+  const items = attempts.map((a) => `<section class="panel"><b>${esc(a.course)} · Week ${a.week}</b><p>Score: ${a.score}%</p><a href="#/result/${a.id}">View attempt details</a></section>`).join("")
+    || "<p>You have not completed any quizzes yet.</p>";
+  return { html: `<h1>Quiz History</h1>\n${items}` };
+}
+
+/* ------------------------------------------------------------------ routing */
+function resolveRoute(path) {
+  let m;
+  if (path === "/" || path === "") throw redirectTo(currentUser() ? "/dashboard" : "/login");
+  if (path === "/login") return loginPage();
+  if (path === "/signup") return signupPage();
+  if (path === "/logout") { clearSession(); throw redirectTo("/login"); }
+  if (path === "/dashboard") return dashboardPage();
+  if (path === "/admin/users") return manageUsersPage();
+  if (path === "/questions/new") { requireRole("ta"); return questionFormPage(); }
+  if (path === "/my-questions") return myQuestionsPage();
+  if (path === "/review") return reviewPage();
+  if (path === "/approved") return approvedPage();
+  if (path === "/quiz") return startQuizPage();
+  if ((m = path.match(/^\/quiz\/(\d+)$/))) return takeQuizPage(parseInt(m[1], 10));
+  if ((m = path.match(/^\/result\/(\d+)$/))) return resultPage(parseInt(m[1], 10));
+  if (path === "/history") return historyPage();
+  throw new HttpError(404);
+}
+
+function currentPath() {
+  return (window.location.hash.replace(/^#/, "").split("?")[0]) || "/";
+}
+
+function render() {
+  fresh();
+  try {
+    show(resolveRoute(currentPath()));
+  } catch (error) { handleRouteError(error); }
+}
+
+function handleRouteError(error) {
+  if (error && error.redirect) { navigate(error.redirect, true); return; }
+  if (error instanceof HttpError) { show(errorPage(error.status)); return; }
+  console.error(error);
+  show(errorPage(404));
+}
+
+function navigate(path, replace = false) {
+  const target = "#" + path;
+  if (window.location.hash === target) { render(); return; }
+  if (replace) window.location.replace(target); else window.location.hash = path;
+  // the hashchange event renders the new page
+}
+
+/* ------------------------------------------------------------------ form actions (the POST routes of app.py) */
+const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,24}$/;
+
+const actions = {
+  async login(data) {
+    const username = (data.username || "").trim();
+    const password = data.password || "";
+    const user = db.users.find((u) => u.username === username);
+    if (user && await verifyPassword(user.password, password)) {
+      setSession(user.id);
+      navigate("/dashboard");
+      return;
+    }
+    flash("Incorrect username or password. Please try again.", "error");
+    show(loginPage());
+  },
+
+  async signup(data) {
+    const username = (data.username || "").trim();
+    const password = data.password || "";
+    const confirm = data.confirm_password || "";
+    const role = (data.role || "student").trim().toLowerCase();
+    if (!["student", "ta", "instructor"].includes(role)) {
+      flash("Please select Student, TA, or Instructor.", "error");
+      return show(signupPage(username, "student"));
+    }
+    if (!USERNAME_PATTERN.test(username)) {
+      flash("Username must be 3–24 characters and contain only letters, numbers or underscores.", "error");
+      return show(signupPage(username, role));
+    }
+    if (password.length < 6) {
+      flash("Password must be at least 6 characters.", "error");
+      return show(signupPage(username, role));
+    }
+    if (password !== confirm) {
+      flash("The passwords do not match.", "error");
+      return show(signupPage(username, role));
+    }
+    if (db.users.some((u) => u.username === username)) {
+      flash("This username is already taken. Choose another one.", "error");
+      return show(signupPage(username, role));
+    }
+    db.users.push({ id: db.next.user++, username, password: await hashPassword(password), role });
+    saveDb();
+    flash("Your account was created. You can now sign in.", "success");
+    navigate("/login");
+  },
+
+  "manage-users"(data) {
+    requireRole("admin");
+    const admin = currentUser();
+    const targetId = parseInt(data.user_id, 10);
+    const newRole = data.role || "";
+    if (Number.isNaN(targetId) || !["student", "ta", "instructor"].includes(newRole)) throw new HttpError(400);
+    if (targetId === admin.id) {
+      flash("You cannot change your own admin role.", "error");
+    } else {
+      const target = db.users.find((u) => u.id === targetId);
+      if (!target) throw new HttpError(404);
+      if (target.role === "admin") {
+        flash("Admin accounts cannot be changed from this page.", "error");
+      } else {
+        target.role = newRole;
+        saveDb();
+        flash(`${target.username}'s role updated to ${titleCase(newRole)}.`, "success");
+      }
+    }
+    navigate("/admin/users");
+  },
+
+  "new-question"(data) {
+    const user = requireRole("ta");
+    const fields = ["course", "week", "question", "a", "b", "c", "d", "correct", "explanation"];
+    const values = {};
+    fields.forEach((key) => { values[key] = (data[key] || "").trim(); });
+    if (fields.some((key) => !values[key])) {
+      flash("Please complete every field.", "error");
+      return show(questionFormPage(values));
+    }
+    const week = /^\d+$/.test(values.week) ? parseInt(values.week, 10) : NaN;
+    if (Number.isNaN(week) || week < 1) {
+      flash("Week must be a positive number.", "error");
+      return show(questionFormPage(values));
+    }
+    if (!["a", "b", "c", "d"].includes(values.correct)) throw new HttpError(400);
+    db.questions.push({
+      id: db.next.question++, course: values.course, week, question: values.question,
+      a: values.a, b: values.b, c: values.c, d: values.d, correct: values.correct,
+      explanation: values.explanation, status: "draft", author_id: user.id
+    });
+    saveDb();
+    flash("Question saved as draft.", "success");
+    navigate("/my-questions");
+  },
+
+  "submit-question"(data, form) {
+    const user = requireRole("ta");
+    const q = db.questions.find((x) => x.id === parseInt(form.dataset.id, 10));
+    if (q && q.author_id === user.id && q.status === "draft") {
+      q.status = "pending"; saveDb();
+      flash("Question submitted for review.", "success");
+    } else {
+      flash("Question could not be submitted.", "error");
+    }
+    navigate("/my-questions");
+  },
+
+  decision(data, form) {
+    requireRole("instructor");
+    if (!["approved", "rejected"].includes(data.status)) throw new HttpError(400);
+    const q = db.questions.find((x) => x.id === parseInt(form.dataset.id, 10));
+    if (q && q.status === "pending") {
+      q.status = data.status; saveDb();
+      flash("Review decision saved.", "success");
+    } else {
+      flash("Question is no longer pending.", "error");
+    }
+    navigate("/review");
+  },
+
+  publish(data, form) {
+    requireRole("instructor");
+    const q = db.questions.find((x) => x.id === parseInt(form.dataset.id, 10));
+    if (q && q.status === "approved") {
+      q.status = "published"; saveDb();
+      flash("Question published.", "success");
+    } else {
+      flash("Only approved questions can be published.", "error");
+    }
+    navigate("/approved");
+  },
+
+  "start-quiz"(data) {
+    const user = requireRole("student");
+    const course = (data.course || "").trim();
+    const week = /^\d+$/.test((data.week || "").trim()) ? parseInt(data.week, 10) : NaN;
+    if (!course || Number.isNaN(week) || week < 1) {
+      flash("Enter a course and a valid week.", "error");
+      return show(startQuizPage());
+    }
+    const published = db.questions.filter((q) => q.course === course && q.week === week && q.status === "published");
+    const selected = chooseQuestions(published, QUIZ_SIZE);
+    if (selected.length !== QUIZ_SIZE) {
+      flash(`There are only ${selected.length} published questions. You need at least 10.`, "error");
+      return show(startQuizPage());
+    }
+    const attempt = {
+      id: db.next.attempt++, student_id: user.id, course, week, score: 0, completed: 0,
+      started_at: nowSeconds(), question_ids: selected.map((q) => q.id), answers: {}
+    };
+    db.attempts.push(attempt);
+    saveDb();
+    navigate(`/quiz/${attempt.id}`);
+  }
+};
+
+/* the quiz form (take_quiz route + the checks that static/js/script.js performs) */
+function submitQuiz(form, expiredByTimer) {
+  fresh();
+  try {
+    const user = requireRole("student");
+    const attempt = db.attempts.find((a) => a.id === parseInt(form.dataset.id, 10) && a.student_id === user.id && !a.completed);
+    if (!attempt) throw new HttpError(404);
+    const questions = attempt.question_ids.map((id) => db.questions.find((q) => q.id === id)).filter(Boolean);
+    const remaining = (attempt.started_at || nowSeconds()) + QUIZ_SECONDS - nowSeconds();
+    const expired = expiredByTimer || remaining <= 0;
+    const answers = {};
+    questions.forEach((q) => {
+      const checked = form.querySelector(`input[type="radio"][name="${q.id}"]:checked`);
+      const value = checked ? checked.value : "";
+      answers[q.id] = ["a", "b", "c", "d"].includes(value) ? value : "";
+    });
+    if (!expired && Object.values(answers).some((a) => !a)) {
+      flash("Please answer every question.", "error");
+      return show(takeQuizPage(attempt.id));
+    }
+    const correct = questions.filter((q) => q.correct === answers[q.id]).length;
+    attempt.answers = answers;
+    attempt.score = calculateScore(correct, questions.length);
+    attempt.completed = 1;
+    saveDb();
+    navigate(`/result/${attempt.id}`);
+  } catch (error) { handleRouteError(error); }
+}
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest("form[data-form]");
+  if (!form) return;
+  event.preventDefault();
+  const name = form.dataset.form;
+
+  if (name === "quiz") {
+    if (form.dataset.submitting === "true") return;
+    const unanswered = [...form.querySelectorAll(".panel")].some((p) => !p.querySelector('input[type="radio"]:checked'));
+    if (unanswered) { window.alert("Please answer every question before submitting."); return; }
+    if (!window.confirm("Are you sure you want to submit your quiz? You cannot change your answers afterward.")) return;
+    form.dataset.submitting = "true";
+    if (timerHandle) { window.clearInterval(timerHandle); timerHandle = null; }
+    submitQuiz(form, false);
+    return;
+  }
+
+  const data = Object.fromEntries(new FormData(form).entries());
+  if (event.submitter && event.submitter.name) data[event.submitter.name] = event.submitter.value;
+  fresh();
+  try {
+    await actions[name](data, form);
+  } catch (error) { handleRouteError(error); }
+});
+
+window.addEventListener("hashchange", render);
+window.addEventListener("DOMContentLoaded", render);
+if (document.readyState !== "loading") render();
+})();
+</script>
+</body>
+</html>
