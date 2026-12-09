@@ -355,9 +355,14 @@ def decision(qid):
 @app.route("/approved")
 @roles_required("instructor")
 def approved():
-    questions = get_db().execute(
-        "SELECT * FROM questions WHERE status='approved' ORDER BY id DESC").fetchall()
-    return render_template("approved.html", questions=questions)
+    db = get_db()
+    try:
+        questions = db.execute(
+            "SELECT * FROM questions WHERE status='published' ORDER BY id DESC"
+        ).fetchall()
+        return render_template("approved.html", questions=questions)
+    finally:
+        db.close()
 
 @app.route("/questions/<int:qid>/publish", methods=["POST"])
 @roles_required("instructor")
