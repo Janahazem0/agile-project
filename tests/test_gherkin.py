@@ -38,7 +38,7 @@ def quiz_app(tmp_path, monkeypatch):
         yield client, database
 
 
-@given("a student is signed in")
+@given("a student is signed in", target_fixture="signed_in_student")
 def signed_in_student(quiz_app):
     return {"client": quiz_app[0], "database": quiz_app[1]}
 
@@ -117,7 +117,7 @@ def score_is_one_hundred(signed_in_student):
     assert b"Answer review" in signed_in_student["response"].data
 
 
-@given("two different students have separate quiz attempts")
+@given("two different students have separate quiz attempts", target_fixture="two_student_attempts")
 def two_student_attempts(quiz_app):
     client, database = quiz_app
     db = database.get_db()
