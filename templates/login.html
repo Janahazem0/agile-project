@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% block title %}Welcome · ECU Practice Quiz Bank{% endblock %}
+{% block content %}
+<section class="login-layout">
+ <div class="login-intro">
+  <div class="intro-brandline"><span>ECU</span><i></i><small>LEARNING • PRACTICE • ACHIEVEMENT</small></div>
+  <p class="intro-overline">YOUR KNOWLEDGE, YOUR NEXT LEVEL</p>
+  <h1>Learn it.<br><em>Practice it.</em><br>Own it.</h1>
+  <p class="intro-copy">Your university practice space to prepare smarter, understand every answer, and see how far you have progressed.</p>
+  <div class="login-feature-row"><div><b>01</b><span>Practice by<br>course & week</span></div><div><b>02</b><span>Learn with<br>explanations</span></div><div><b>03</b><span>Track your<br>progress</span></div></div>
+  <div class="intro-stamp">EDUCATION<br><strong>NEW ERA</strong></div>
+ </div>
+ <section class="login-card">
+  <div class="card-topline"><span class="card-symbol">ECU</span><span>SECURE STUDENT PORTAL</span></div>
+  <h2>Welcome back<span>.</span></h2><p class="muted">Sign in with your username and password.</p>
+  <form method="post" class="login-form">
+   <label>Username<input name="username" autocomplete="username" placeholder="Enter your username" required maxlength="24"></label>
+   <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
+   <button type="submit" class="login-submit">Enter your workspace <span>→</span></button>
+  </form>
+  <div class="auth-switch"><span>New to Practice Quiz Bank?</span><a href="{{ url_for('signup') }}">Create an account <b>→</b></a></div>
+</div>
+  <p class="login-foot">EGYPTIAN CHINESE UNIVERSITY · ECU</p>
+ </section>
+</section>
+{% endblock %}
