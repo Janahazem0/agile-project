@@ -104,3 +104,92 @@ def test_completed_quiz_cannot_be_submitted_twice(quiz_app):
 
     response = client.post(attempt_url, data={"time_expired": "0", **answers})
     assert response.status_code == 404
+
+
+def test_each_student_gets_a_separate_quiz_attempt_and_private_answers(quiz_app):
+    first_client, database = quiz_app
+
+    db = database.get_db()
+    cursor = db.execute(
+        "INSERT INTO users(username, password, role) VALUES (?, ?, 'student')",
+        ("student_second", generate_password_hash("password456")),
+    )
+    second_student_id = cursor.lastrowid
+    first_student = db.execute(
+        "SELECT id FROM users WHERE username='student_test'"
+    ).fetchone()
+    db.commit()
+    db.close()
+
+    from app import app as app_module
+    second_client = app_module.test_client()
+    login_response = second_client.post(
+        "/login",
+        data={"username": "student_second", "password": "password456"},
+    )
+    assert login_response.status_code == 302
+
+    first_response = first_client.post(
+        "/quiz", data={"course": "Mathematics", "week": "1"}
+    )
+    second_response = second_client.post(
+        "/quiz", data={"course": "Mathematics", "week": "1"}
+    )
+    assert first_response.status_code == 302
+    assert second_response.status_code == 302
+
+    first_attempt_url = first_response.headers["Location"]
+    second_attempt_url = second_response.headers["Location"]
+    first_attempt_id = int(first_attempt_url.rsplit("/", 1)[-1])
+    second_attempt_id = int(second_attempt_url.rsplit("/", 1)[-1])
+    assert first_attempt_id != second_attempt_id
+
+    db = database.get_db()
+    first_attempt = db.execute(
+        "SELECT student_id, completed FROM quiz_attempts WHERE id=?",
+        (first_attempt_id,),
+    ).fetchone()
+    second_attempt = db.execute(
+        "SELECT student_id, completed FROM quiz_attempts WHERE id=?",
+        (second_attempt_id,),
+    ).fetchone()
+    assert first_attempt["student_id"] == first_student["id"]
+    assert second_attempt["student_id"] == second_student_id
+    assert first_attempt["completed"] == 0
+    assert second_attempt["completed"] == 0
+
+    first_questions = db.execute(
+        "SELECT question_id FROM quiz_attempt_questions WHERE attempt_id=?",
+        (first_attempt_id,),
+    ).fetchall()
+    first_answers = {
+        str(row["question_id"]): "a" for row in first_questions
+    }
+    db.close()
+
+    # Completing the first student's quiz must not alter the second student's attempt.
+    response = first_client.post(
+        first_attempt_url, data={"time_expired": "0", **first_answers}
+    )
+    assert response.status_code == 302
+
+    db = database.get_db()
+    second_attempt = db.execute(
+        "SELECT student_id, completed FROM quiz_attempts WHERE id=?",
+        (second_attempt_id,),
+    ).fetchone()
+    second_answers = db.execute(
+        "SELECT answer FROM quiz_attempt_questions WHERE attempt_id=?",
+        (second_attempt_id,),
+    ).fetchall()
+    assert second_attempt["student_id"] == second_student_id
+    assert second_attempt["completed"] == 0
+    assert all(row["answer"] == "" for row in second_answers)
+    db.close()
+
+    # One student cannot open the other student's quiz or result.
+    assert second_client.get(first_attempt_url).status_code == 404
+    assert second_client.get(
+        f"/result/{first_attempt_id}"
+    ).status_code == 404
+
