@@ -1,8 +1,41 @@
 """Executable Gherkin scenarios for the student quiz workflow."""
+import pytest
 from pytest_bdd import scenarios, given, when, then, parsers
 from werkzeug.security import generate_password_hash
 
 scenarios("../features/quiz_workflow.feature")
+
+
+@pytest.fixture
+def quiz_app(tmp_path, monkeypatch):
+    import database
+
+    monkeypatch.setattr(database, "USE_POSTGRES", False)
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "gherkin-quiz-tests.db")
+
+    import app as app_module
+
+    app_module.app.config.update(TESTING=True, SECRET_KEY="gherkin-test-secret")
+    app_module.init_db()
+    db = database.get_db()
+    cursor = db.execute(
+        "INSERT INTO users(username, password, role) VALUES (?, ?, 'student')",
+        ("gherkin_student", generate_password_hash("password123")),
+    )
+    student_id = cursor.lastrowid
+    for number in range(10):
+        db.execute(
+            """INSERT INTO questions
+               (course, week, question, a, b, c, d, correct, explanation, status, author_id)
+               VALUES (?, 1, ?, 'Correct', 'Wrong 1', 'Wrong 2', 'Wrong 3',
+                       'a', 'Because A is correct.', 'published', ?)""",
+            ("Mathematics", f"Question {number + 1}", student_id),
+        )
+    db.commit()
+    db.close()
+    with app_module.app.test_client() as client:
+        client.post("/login", data={"username": "gherkin_student", "password": "password123"})
+        yield client, database
 
 
 @given("a student is signed in")
@@ -105,8 +138,7 @@ def two_student_attempts(quiz_app):
         "/quiz", data={"course": "Mathematics", "week": "1"}
     )
     assert first.status_code == second_response.status_code == 302
-    return {"first_url": first.headers["Location"], "second": second,
-            "first": client}
+    return {"first_url": first.headers["Location"], "second": second}
 
 
 @when("the second student opens the first student's quiz")
