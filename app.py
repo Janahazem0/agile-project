@@ -483,15 +483,18 @@ def take_quiz(attempt_id):
 @roles_required("student")
 def result(attempt_id):
     db = get_db()
-    attempt = db.execute(
-        "SELECT * FROM quiz_attempts WHERE id=? AND student_id=? AND completed=1",
-        (attempt_id, session["user_id"])).fetchone()
-    if not attempt:
-        abort(404)
-    questions = db.execute("""SELECT q.*, aq.answer FROM quiz_attempt_questions aq
-        JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.id""",
-        (attempt_id,)).fetchall()
-    return render_template("result.html", attempt=attempt, questions=questions)
+    try:
+        attempt = db.execute(
+            "SELECT * FROM quiz_attempts WHERE id=? AND student_id=? AND completed=1",
+            (attempt_id, session["user_id"])).fetchone()
+        if not attempt:
+            abort(404)
+        questions = db.execute("""SELECT q.*, aq.answer FROM quiz_attempt_questions aq
+            JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.id""",
+            (attempt_id,)).fetchall()
+        return render_template("result.html", attempt=attempt, questions=questions)
+    finally:
+        db.close()
 
 @app.route("/history")
 @roles_required("student")
