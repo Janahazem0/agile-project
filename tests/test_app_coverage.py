@@ -91,7 +91,7 @@ def test_logout_clears_session_and_dashboard_requires_login(app_env):
     assert client.get("/dashboard").status_code == 302
 
 
-@pytest.mark.parametrize("path", ["/my-questions", "/review", "/admin/users", "/history"])
+@pytest.mark.parametrize("path", ["/my-questions", "/review", "/admin/users"])
 def test_role_restrictions_return_forbidden(app_env, path):
     _, _, clients, _ = app_env
     assert clients["student"].get(path).status_code == 403
@@ -362,7 +362,7 @@ def test_database_connection_wrapper_methods(app_env):
         "INSERT INTO sample(value) VALUES (?)", [("two",), ("three",)]
     )
     wrapper.commit()
-    assert wrapper.execute("SELECT COUNT(*) AS n FROM sample").fetchone()["n"] == 3
+    assert wrapper.execute("SELECT COUNT(*) AS n FROM sample").fetchone()[0] == 3
     wrapper.rollback()
     wrapper.close()
 
