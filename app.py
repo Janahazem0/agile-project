@@ -341,13 +341,13 @@ def decision(qid):
     if status not in ("approved", "rejected"):
         abort(400)
     db = get_db()
-    # Instructor approval publishes the question immediately.
-    final_status = "published" if status == "approved" else "rejected"
+    # Approval is a separate step; the instructor must explicitly publish afterward.
+    final_status = "approved" if status == "approved" else "rejected"
     result = db.execute(
         "UPDATE questions SET status=? WHERE id=? AND status='pending'", (final_status, qid))
     db.commit()
-    message = ("Question approved and published." if status == "approved"
-               else "Question rejected.")
+    message = ("Question approved. You can publish it from the Approved Questions page."
+               if status == "approved" else "Question rejected.")
     flash(message if result.rowcount else "Question is no longer pending.",
           "success" if result.rowcount else "error")
     return redirect(url_for("review"))
@@ -358,7 +358,7 @@ def approved():
     db = get_db()
     try:
         questions = db.execute(
-            "SELECT * FROM questions WHERE status='published' ORDER BY id DESC"
+            "SELECT * FROM questions WHERE status='approved' ORDER BY id DESC"
         ).fetchall()
         return render_template("approved.html", questions=questions)
     finally:
