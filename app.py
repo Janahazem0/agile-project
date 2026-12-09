@@ -433,35 +433,51 @@ def start_quiz():
 @roles_required("student")
 def take_quiz(attempt_id):
     db = get_db()
-    attempt = db.execute(
-        "SELECT * FROM quiz_attempts WHERE id=? AND student_id=? AND completed=0",
-        (attempt_id, session["user_id"])).fetchone()
-    if not attempt:
-        abort(404)
-    questions = db.execute("""SELECT q.* FROM questions q
-        JOIN quiz_attempt_questions aq ON aq.question_id=q.id
-        WHERE aq.attempt_id=? ORDER BY aq.id""", (attempt_id,)).fetchall()
-    deadline = int(attempt["started_at"] or time.time()) + 15 * 60
-    remaining = deadline - int(time.time())
-    if request.method == "POST":
-        expired = remaining <= 0 or request.form.get("time_expired") == "1"
-        answers = []
-        for q in questions:
-            answer = request.form.get(str(q["id"]), "")
-            if answer not in ("a", "b", "c", "d"):
-                answer = ""
-            answers.append((answer, attempt_id, q["id"]))
-        if not expired and any(not a[0] for a in answers):
-            flash("Please answer every question.", "error")
-            return render_template("take_quiz.html", questions=questions, remaining=remaining)
-        db.executemany(
-            "UPDATE quiz_attempt_questions SET answer=? WHERE attempt_id=? AND question_id=?", answers)
-        correct = sum(1 for q, answer in zip(questions, answers) if q["correct"] == answer[0])
-        score = calculate_score(correct, len(questions))
-        db.execute("UPDATE quiz_attempts SET score=?, completed=1 WHERE id=?", (score, attempt_id))
-        db.commit()
-        return redirect(url_for("result", attempt_id=attempt_id))
-    return render_template("take_quiz.html", questions=questions, remaining=remaining)
+    try:
+        attempt = db.execute(
+            "SELECT * FROM quiz_attempts WHERE id=? AND student_id=? AND completed=0",
+            (attempt_id, session["user_id"])).fetchone()
+        if not attempt:
+            abort(404)
+        questions = db.execute("""SELECT q.* FROM questions q
+            JOIN quiz_attempt_questions aq ON aq.question_id=q.id
+            WHERE aq.attempt_id=? ORDER BY aq.id""", (attempt_id,)).fetchall()
+        if not questions:
+            app.logger.error("Quiz attempt %s has no linked questions", attempt_id)
+            abort(404)
+        deadline = int(attempt["started_at"] or time.time()) + 15 * 60
+        remaining = max(0, deadline - int(time.time()))
+        if request.method == "POST":
+            expired = remaining <= 0 or request.form.get("time_expired") == "1"
+            answers = []
+            for q in questions:
+                answer = request.form.get(str(q["id"]), "")
+                if answer not in ("a", "b", "c", "d"):
+                    answer = ""
+                answers.append((answer, attempt_id, q["id"]))
+            if not expired and any(not a[0] for a in answers):
+                flash("Please answer every question.", "error")
+                return render_template("take_quiz.html", questions=questions, remaining=remaining)
+            db.executemany(
+                "UPDATE quiz_attempt_questions SET answer=? WHERE attempt_id=? AND question_id=?",
+                answers)
+            correct = sum(
+                1 for q, answer in zip(questions, answers)
+                if q["correct"] == answer[0]
+            )
+            score = calculate_score(correct, len(questions))
+            db.execute(
+                "UPDATE quiz_attempts SET score=?, completed=1 WHERE id=? AND student_id=?",
+                (score, attempt_id, session["user_id"]))
+            db.commit()
+            return redirect(url_for("result", attempt_id=attempt_id))
+        return render_template("take_quiz.html", questions=questions, remaining=remaining)
+    except Exception:
+        db.rollback()
+        app.logger.exception("Quiz attempt failed for attempt_id=%s", attempt_id)
+        raise
+    finally:
+        db.close()
 
 @app.route("/result/<int:attempt_id>")
 @roles_required("student")
