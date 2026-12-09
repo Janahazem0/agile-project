@@ -338,10 +338,14 @@ def decision(qid):
     if status not in ("approved", "rejected"):
         abort(400)
     db = get_db()
+    # Instructor approval publishes the question immediately.
+    final_status = "published" if status == "approved" else "rejected"
     result = db.execute(
-        "UPDATE questions SET status=? WHERE id=? AND status='pending'", (status, qid))
+        "UPDATE questions SET status=? WHERE id=? AND status='pending'", (final_status, qid))
     db.commit()
-    flash("Review decision saved." if result.rowcount else "Question is no longer pending.",
+    message = ("Question approved and published." if status == "approved"
+               else "Question rejected.")
+    flash(message if result.rowcount else "Question is no longer pending.",
           "success" if result.rowcount else "error")
     return redirect(url_for("review"))
 

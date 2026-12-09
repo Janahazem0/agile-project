@@ -152,5 +152,8 @@ def init_db():
         attempt_columns = {row["name"] for row in db.execute("PRAGMA table_info(quiz_attempts)")}
         if "started_at" not in attempt_columns:
             db.execute("ALTER TABLE quiz_attempts ADD COLUMN started_at INTEGER")
+    # Older approved questions were waiting for a separate publish click.
+    # Treat instructor approval as publication so they are available in quizzes.
+    db.execute("UPDATE questions SET status='published' WHERE status='approved'")
     db.commit()
     db.close()
