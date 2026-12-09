@@ -32,6 +32,9 @@ class DatabaseConnection:
     def executemany(self, sql, params):
         if self.postgres:
             sql = sql.replace("?", "%s")
+            cursor = self.connection.cursor()
+            cursor.executemany(sql, params)
+            return cursor
         return self.connection.executemany(sql, params)
 
     def commit(self):
